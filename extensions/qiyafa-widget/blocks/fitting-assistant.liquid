@@ -1,0 +1,30 @@
+{% comment %}
+  Qiyafa AI Fitting Assistant — app embed. Merchants turn it on in
+  Online Store > Themes > Customize > App embeds.
+{% endcomment %}
+<div
+  id="qiyafa-assistant-root"
+  data-proxy-base="{{ routes.root_url | append: '/apps/qiyafa' | replace: '//', '/' }}"
+  data-product-id="{% if product %}{{ product.id }}{% endif %}"
+  data-product-title="{% if product %}{{ product.title | escape }}{% endif %}"
+  data-locale="{{ request.locale.iso_code }}"
+  data-only-products="{{ block.settings.only_products }}"
+  {% if template.name != 'product' and block.settings.only_products %}hidden{% endif %}
+></div>
+{{ 'qiyafa-widget.css' | asset_url | stylesheet_tag }}
+<script src="{{ 'qiyafa-widget.js' | asset_url }}" defer></script>
+
+{% schema %}
+{
+  "name": "Qiyafa Fitting Assistant",
+  "target": "body",
+  "settings": [
+    {
+      "type": "checkbox",
+      "id": "only_products",
+      "label": "Show only on product pages",
+      "default": true
+    }
+  ]
+}
+{% endschema %}

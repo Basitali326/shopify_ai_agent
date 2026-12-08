@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "appName": { "value": "qiyafa" },
+    "location": { "value": "uaenorth" },
+    "postgresAdminPassword": { "value": "<strong-password>" },
+    "shopifyApiKey": { "value": "<from Shopify Partner dashboard>" },
+    "shopifyApiSecret": { "value": "<from Shopify Partner dashboard>" },
+    "anthropicApiKey": { "value": "<Anthropic API key>" },
+    "voyageApiKey": { "value": "" },
+    "azureOpenAIEndpoint": { "value": "" },
+    "azureOpenAIApiKey": { "value": "" },
+    "smtpHost": { "value": "" },
+    "smtpUser": { "value": "" },
+    "smtpPass": { "value": "" }
+  }
+}

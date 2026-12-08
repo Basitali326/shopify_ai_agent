@@ -1,0 +1,14 @@
+# Local Postgres with pgvector for development: docker compose up -d
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: qiyafa
+      POSTGRES_PASSWORD: qiyafa
+      POSTGRES_DB: qiyafa
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:

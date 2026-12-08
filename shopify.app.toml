@@ -1,0 +1,38 @@
+# Shopify app configuration for Qiyafa AI Fitting Assistant.
+# client_id and application_url are filled in by `shopify app config link`.
+client_id = ""
+name = "Qiyafa AI Fitting Assistant"
+application_url = "https://example.com"
+embedded = true
+
+[access_scopes]
+# read_products: catalog sync | write_draft_orders: modification pre-orders
+# read/write_customers: contact-form leads tagged "fit-request"
+scopes = "read_products,write_draft_orders,read_customers,write_customers"
+
+[app_proxy]
+# Storefront widget calls https://{shop}/apps/qiyafa/* -> {application_url}/proxy/*
+url = "/proxy"
+prefix = "apps"
+subpath = "qiyafa"
+
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = ["app/uninstalled"]
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/scopes_update" ]
+  uri = "/webhooks/app/scopes_update"
+
+  # Keeps the product catalog in sync.
+  [[webhooks.subscriptions]]
+  topics = ["products/create", "products/update", "products/delete"]
+  uri = "/webhooks/products"
+
+  # Mandatory compliance topics for public (App Store) apps.
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/compliance"
+  compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
