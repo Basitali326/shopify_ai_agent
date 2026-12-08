@@ -5,6 +5,8 @@
 generator client {
   provider        = "prisma-client-js"
   previewFeatures = ["postgresqlExtensions"]
+  // native = your dev machine; debian-openssl-3.0.x = Azure App Service Linux (Node 22)
+  binaryTargets   = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {

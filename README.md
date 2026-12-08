@@ -48,16 +48,25 @@ Then in the dev store admin: Online Store → Themes → Customize → App embed
 
 ## Deploying to Azure
 
+Resource group `qiyafa-rg` (UAE North) is shared with the `ai-agent` project. The template
+`infra/main.bicep` reuses its Free F1 plan `ASP-qiyafarg-9001` and PostgreSQL server `qiyafa-db`, and
+creates the web app `qiyafa-shopify-6on6cvr5tz4iu`, the storage account `qiyafamedia6on6cvr5tz4iu` and
+the database `qiyafa_shopify` (pgvector enabled).
+
 ```powershell
-az login
-az group create -n qiyafa-rg -l uaenorth
 copy infra\main.parameters.example.json infra\main.parameters.json   # fill in secrets (gitignored)
-az deployment group create -g qiyafa-rg -f infra/main.bicep -p infra/main.parameters.json
+az deployment group what-if -g qiyafa-rg -f infra/main.bicep -p '@infra/main.parameters.json'
+az deployment group create  -g qiyafa-rg -f infra/main.bicep -p '@infra/main.parameters.json'
 ```
 
-Use the `appUrl` output as the app URL in `shopify.app.toml` (`application_url` and redirect URLs),
-then `npx shopify app deploy`. Set the GitHub secrets listed at the top of `.github/workflows/deploy.yml`
-for automatic deploys.
+The template owns **all** app settings of the web app: add keys to `main.parameters.json` and redeploy
+rather than editing settings in the portal.
+
+Code deploys from GitHub Actions on every push to `main`, using the repository secret
+`AZURE_WEBAPP_PUBLISH_PROFILE` (portal → web app → Download publish profile).
+
+App URL: https://qiyafa-shopify-6on6cvr5tz4iu.azurewebsites.net — use it as `application_url` in
+`shopify.app.toml`.
 
 ## AI providers
 

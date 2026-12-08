@@ -1,90 +1,80 @@
 // Qiyafa AI Fitting Assistant — Azure infrastructure (UAE North).
-// App Service (Linux, Node 22) + PostgreSQL Flexible Server (pgvector)
-// + Blob Storage (preview images, tutorial videos) + Front Door + App Insights.
 //
-// Deploy:  az deployment group create -g <rg> -f infra/main.bicep -p infra/main.parameters.json
+// Shares the resource group with the existing ai-agent project and reuses:
+//   - App Service plan  ASP-qiyafarg-9001 (Free F1, Linux)
+//   - PostgreSQL server qiyafa-db (a separate database `qiyafa_shopify` is created on it)
+// Creates:
+//   - Web app (Node 22) for this Shopify app
+//   - Storage account with `previews` and `tutorials` containers
+//   - pgvector allow-listed on qiyafa-db (the existing databases are untouched)
+//
+// Front Door is not deployed yet: set mediaBaseUrl later to route media through a CDN.
+//
+// Deploy:
+//   az deployment group what-if -g qiyafa-rg -f infra/main.bicep -p infra/main.parameters.json
+//   az deployment group create  -g qiyafa-rg -f infra/main.bicep -p infra/main.parameters.json
 
 targetScope = 'resourceGroup'
 
-@description('Short name used as a prefix for every resource (lowercase letters/numbers).')
-@minLength(3)
-@maxLength(12)
-param appName string = 'qiyafa'
+param location string = resourceGroup().location
 
-param location string = 'uaenorth'
+@description('Existing App Service plan to host the web app on.')
+param existingPlanName string = 'ASP-qiyafarg-9001'
 
-@description('PostgreSQL administrator login.')
-param postgresAdminUser string = 'qiyafaadmin'
+@description('Existing PostgreSQL Flexible Server to create the database on.')
+param existingPostgresServerName string = 'qiyafa-db'
+
+param postgresAdminUser string = 'qiyafa_admin'
 
 @secure()
-@description('PostgreSQL administrator password.')
+@description('Admin password of the existing PostgreSQL server.')
 param postgresAdminPassword string
 
-@secure()
-param shopifyApiKey string
+param databaseName string = 'qiyafa_shopify'
 
-@secure()
-param shopifyApiSecret string
+@description('Set true on Basic (B1) or higher plans; Free F1 does not support Always On.')
+param alwaysOn bool = false
 
+// ----- App secrets: leave empty until you have them, then redeploy. -----
 @secure()
-param anthropicApiKey string
-
+param shopifyApiKey string = ''
 @secure()
-@description('Voyage AI key for embeddings (leave empty if using Azure OpenAI embeddings).')
+param shopifyApiSecret string = ''
+@secure()
+param anthropicApiKey string = ''
+@secure()
 param voyageApiKey string = ''
-
-@description('Azure OpenAI endpoint for preview images (e.g. https://myaoai.openai.azure.com).')
 param azureOpenAIEndpoint string = ''
-
 @secure()
 param azureOpenAIApiKey string = ''
-
-@secure()
-param smtpPass string = ''
 param smtpHost string = ''
 param smtpUser string = ''
+@secure()
+param smtpPass string = ''
 param mailFrom string = 'no-reply@qiyafa.com'
 
-param appServiceSku string = 'P1v3'
+@description('Optional CDN / Front Door base URL for media. Empty = serve straight from Blob Storage.')
+param mediaBaseUrl string = ''
 
-var suffix = uniqueString(resourceGroup().id)
-var webAppName = '${appName}-app-${suffix}'
-var pgName = '${appName}-pg-${suffix}'
-var storageName = take('${appName}st${suffix}', 24)
-var dbName = 'qiyafa'
+@description('Custom app URL (e.g. a Front Door or custom domain). Empty = the web app default hostname.')
+param appUrlOverride string = ''
+
+var suffix = uniqueString(resourceGroup().id, 'qiyafa-shopify')
+var webAppName = 'qiyafa-shopify-${suffix}'
+var storageName = take('qiyafamedia${suffix}', 24)
 var scopes = 'read_products,write_draft_orders,read_customers,write_customers'
 
-// ---------------- Monitoring ----------------
-resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: '${appName}-logs-${suffix}'
-  location: location
-  properties: { sku: { name: 'PerGB2018' }, retentionInDays: 30 }
+// ---------------- Existing resources ----------------
+resource plan 'Microsoft.Web/serverfarms@2023-12-01' existing = {
+  name: existingPlanName
 }
 
-resource insights 'Microsoft.Insights/components@2020-02-02' = {
-  name: '${appName}-ai-${suffix}'
-  location: location
-  kind: 'web'
-  properties: { Application_Type: 'web', WorkspaceResourceId: logs.id }
-}
-
-// ---------------- PostgreSQL + pgvector ----------------
-resource pg 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
-  name: pgName
-  location: location
-  sku: { name: 'Standard_B2s', tier: 'Burstable' }
-  properties: {
-    version: '16'
-    administratorLogin: postgresAdminUser
-    administratorLoginPassword: postgresAdminPassword
-    storage: { storageSizeGB: 32, autoGrow: 'Enabled' }
-    backup: { backupRetentionDays: 7, geoRedundantBackup: 'Disabled' }
-    highAvailability: { mode: 'Disabled' }
-    network: { publicNetworkAccess: 'Enabled' }
-  }
+resource pg 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' existing = {
+  name: existingPostgresServerName
 }
 
 // pgvector must be allow-listed before `CREATE EXTENSION vector` can run.
+// The server had no extensions allow-listed, so this adds VECTOR only.
 resource pgExtensions 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
   parent: pg
   name: 'azure.extensions'
@@ -93,16 +83,9 @@ resource pgExtensions 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@
 
 resource pgDb 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-01' = {
   parent: pg
-  name: dbName
+  name: databaseName
   properties: { charset: 'UTF8', collation: 'en_US.utf8' }
   dependsOn: [pgExtensions]
-}
-
-// Allows connections from Azure services (App Service outbound IPs).
-resource pgAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
-  parent: pg
-  name: 'AllowAzureServices'
-  properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
 }
 
 // ---------------- Blob Storage ----------------
@@ -113,7 +96,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   sku: { name: 'Standard_LRS' }
   properties: {
     minimumTlsVersion: 'TLS1_2'
-    allowBlobPublicAccess: true // preview images + videos are public media for the storefront
+    allowBlobPublicAccess: true // preview images + tutorial videos are public storefront media
     supportsHttpsTrafficOnly: true
   }
 }
@@ -148,173 +131,62 @@ resource tutorials 'Microsoft.Storage/storageAccounts/blobServices/containers@20
   properties: { publicAccess: 'Blob' }
 }
 
-// ---------------- App Service ----------------
-resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
-  name: '${appName}-plan-${suffix}'
-  location: location
-  kind: 'linux'
-  sku: { name: appServiceSku }
-  properties: { reserved: true }
-}
-
-resource frontDoor 'Microsoft.Cdn/profiles@2024-02-01' = {
-  name: '${appName}-fd-${suffix}'
-  location: 'global'
-  sku: { name: 'Standard_AzureFrontDoor' }
-}
-
-resource appEndpoint 'Microsoft.Cdn/profiles/afdEndpoints@2024-02-01' = {
-  parent: frontDoor
-  name: '${appName}-app-${suffix}'
-  location: 'global'
-  properties: { enabledState: 'Enabled' }
-}
-
-resource mediaEndpoint 'Microsoft.Cdn/profiles/afdEndpoints@2024-02-01' = {
-  parent: frontDoor
-  name: '${appName}-media-${suffix}'
-  location: 'global'
-  properties: { enabledState: 'Enabled' }
-}
-
-var appPublicUrl = 'https://${appEndpoint.properties.hostName}'
-var mediaPublicUrl = 'https://${mediaEndpoint.properties.hostName}'
-
+// ---------------- Web app ----------------
 resource web 'Microsoft.Web/sites@2023-12-01' = {
   name: webAppName
   location: location
-  identity: { type: 'SystemAssigned' }
+  kind: 'app,linux'
   properties: {
     serverFarmId: plan.id
     httpsOnly: true
     siteConfig: {
       linuxFxVersion: 'NODE|22-lts'
-      alwaysOn: true
+      alwaysOn: alwaysOn
       http20Enabled: true
       minTlsVersion: '1.2'
       ftpsState: 'Disabled'
-      healthCheckPath: '/healthz'
-      appCommandLine: 'npm run setup && npm run start'
-      appSettings: [
-        { name: 'NODE_ENV', value: 'production' }
-        { name: 'PORT', value: '8080' }
-        { name: 'WEBSITES_PORT', value: '8080' }
-        { name: 'SCM_DO_BUILD_DURING_DEPLOYMENT', value: 'false' }
-        { name: 'SHOPIFY_APP_URL', value: appPublicUrl }
-        { name: 'SHOPIFY_API_KEY', value: shopifyApiKey }
-        { name: 'SHOPIFY_API_SECRET', value: shopifyApiSecret }
-        { name: 'SCOPES', value: scopes }
-        { name: 'DATABASE_URL', value: 'postgresql://${postgresAdminUser}:${uriComponent(postgresAdminPassword)}@${pg.properties.fullyQualifiedDomainName}:5432/${dbName}?sslmode=require&connection_limit=10' }
-        { name: 'ANTHROPIC_API_KEY', value: anthropicApiKey }
-        { name: 'CLAUDE_MODEL', value: 'claude-opus-5-5' }
-        { name: 'CLAUDE_EFFORT', value: 'low' }
-        { name: 'EMBEDDING_PROVIDER', value: empty(voyageApiKey) ? 'azure-openai' : 'voyage' }
-        { name: 'VOYAGE_API_KEY', value: voyageApiKey }
-        { name: 'IMAGE_PROVIDER', value: empty(azureOpenAIEndpoint) ? 'none' : 'azure-openai' }
-        { name: 'AZURE_OPENAI_ENDPOINT', value: azureOpenAIEndpoint }
-        { name: 'AZURE_OPENAI_API_KEY', value: azureOpenAIApiKey }
-        { name: 'AZURE_STORAGE_ACCOUNT', value: storage.name } // managed identity, no key
-        { name: 'CDN_BASE_URL', value: mediaPublicUrl }
-        { name: 'SMTP_HOST', value: smtpHost }
-        { name: 'SMTP_USER', value: smtpUser }
-        { name: 'SMTP_PASS', value: smtpPass }
-        { name: 'MAIL_FROM', value: mailFrom }
-        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: insights.properties.ConnectionString }
-      ]
+      appCommandLine: 'sh startup.sh'
     }
   }
 }
 
-// Web app identity may write blobs (Storage Blob Data Contributor).
-resource blobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(storage.id, web.id, 'blob-contributor')
-  scope: storage
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
-    principalId: web.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
+var appUrl = empty(appUrlOverride) ? 'https://${web.properties.defaultHostName}' : appUrlOverride
 
-// ---------------- Front Door routing ----------------
-resource appOrigins 'Microsoft.Cdn/profiles/originGroups@2024-02-01' = {
-  parent: frontDoor
-  name: 'app'
+// Note: this resource replaces ALL app settings on each deploy. Keep every
+// setting here (secrets come from the gitignored main.parameters.json).
+resource webSettings 'Microsoft.Web/sites/config@2023-12-01' = {
+  parent: web
+  name: 'appsettings'
   properties: {
-    loadBalancingSettings: { sampleSize: 4, successfulSamplesRequired: 3, additionalLatencyInMilliseconds: 50 }
-    healthProbeSettings: { probePath: '/healthz', probeRequestType: 'GET', probeProtocol: 'Https', probeIntervalInSeconds: 60 }
+    NODE_ENV: 'production'
+    SCM_DO_BUILD_DURING_DEPLOYMENT: 'false'
+    SHOPIFY_APP_URL: appUrl
+    SHOPIFY_API_KEY: shopifyApiKey
+    SHOPIFY_API_SECRET: shopifyApiSecret
+    SCOPES: scopes
+    DATABASE_URL: 'postgresql://${postgresAdminUser}:${uriComponent(postgresAdminPassword)}@${pg.properties.fullyQualifiedDomainName}:5432/${databaseName}?sslmode=require&connection_limit=5'
+    ANTHROPIC_API_KEY: anthropicApiKey
+    CLAUDE_MODEL: 'claude-opus-5-5'
+    CLAUDE_EFFORT: 'low'
+    EMBEDDING_PROVIDER: empty(voyageApiKey) && !empty(azureOpenAIEndpoint) ? 'azure-openai' : 'voyage'
+    VOYAGE_API_KEY: voyageApiKey
+    IMAGE_PROVIDER: empty(azureOpenAIEndpoint) ? 'none' : 'azure-openai'
+    AZURE_OPENAI_ENDPOINT: azureOpenAIEndpoint
+    AZURE_OPENAI_API_KEY: azureOpenAIApiKey
+    // Key-based access: the deploying account cannot create role assignments
+    // (Contributor role). With Owner rights, switch to managed identity +
+    // AZURE_STORAGE_ACCOUNT and a Storage Blob Data Contributor role assignment.
+    AZURE_STORAGE_CONNECTION_STRING: 'DefaultEndpointsProtocol=https;AccountName=${storage.name};AccountKey=${storage.listKeys().keys[0].value};EndpointSuffix=${environment().suffixes.storage}'
+    CDN_BASE_URL: mediaBaseUrl
+    SMTP_HOST: smtpHost
+    SMTP_USER: smtpUser
+    SMTP_PASS: smtpPass
+    MAIL_FROM: mailFrom
   }
-}
-
-resource appOrigin 'Microsoft.Cdn/profiles/originGroups/origins@2024-02-01' = {
-  parent: appOrigins
-  name: 'appservice'
-  properties: {
-    hostName: web.properties.defaultHostName
-    originHostHeader: web.properties.defaultHostName
-    httpsPort: 443
-    priority: 1
-    weight: 1000
-    enabledState: 'Enabled'
-  }
-}
-
-resource appRoute 'Microsoft.Cdn/profiles/afdEndpoints/routes@2024-02-01' = {
-  parent: appEndpoint
-  name: 'app'
-  properties: {
-    originGroup: { id: appOrigins.id }
-    supportedProtocols: ['Https']
-    patternsToMatch: ['/*']
-    forwardingProtocol: 'HttpsOnly'
-    httpsRedirect: 'Enabled'
-    linkToDefaultDomain: 'Enabled'
-    // No caching: the app is dynamic and the chat endpoint streams.
-  }
-  dependsOn: [appOrigin]
-}
-
-resource mediaOrigins 'Microsoft.Cdn/profiles/originGroups@2024-02-01' = {
-  parent: frontDoor
-  name: 'media'
-  properties: {
-    loadBalancingSettings: { sampleSize: 4, successfulSamplesRequired: 3, additionalLatencyInMilliseconds: 50 }
-  }
-}
-
-resource mediaOrigin 'Microsoft.Cdn/profiles/originGroups/origins@2024-02-01' = {
-  parent: mediaOrigins
-  name: 'blob'
-  properties: {
-    hostName: '${storage.name}.blob.${environment().suffixes.storage}'
-    originHostHeader: '${storage.name}.blob.${environment().suffixes.storage}'
-    httpsPort: 443
-    priority: 1
-    weight: 1000
-    enabledState: 'Enabled'
-  }
-}
-
-resource mediaRoute 'Microsoft.Cdn/profiles/afdEndpoints/routes@2024-02-01' = {
-  parent: mediaEndpoint
-  name: 'media'
-  properties: {
-    originGroup: { id: mediaOrigins.id }
-    supportedProtocols: ['Https']
-    patternsToMatch: ['/*']
-    forwardingProtocol: 'HttpsOnly'
-    httpsRedirect: 'Enabled'
-    linkToDefaultDomain: 'Enabled'
-    cacheConfiguration: {
-      queryStringCachingBehavior: 'IgnoreQueryString'
-      compressionSettings: { isCompressionEnabled: false }
-    }
-  }
-  dependsOn: [mediaOrigin]
 }
 
 output webAppName string = web.name
-output appUrl string = appPublicUrl
-output mediaUrl string = mediaPublicUrl
-output postgresHost string = pg.properties.fullyQualifiedDomainName
+output appUrl string = appUrl
 output storageAccount string = storage.name
+output databaseHost string = pg.properties.fullyQualifiedDomainName
+output databaseName string = databaseName

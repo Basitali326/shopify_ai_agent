@@ -1,8 +1,9 @@
 # Build, then deploy to Azure App Service on every push to main.
-# Uses OpenID Connect (no stored Azure passwords). Required repository secrets:
-#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID  (federated credential for this repo)
-#   AZURE_WEBAPP_NAME  (output `webAppName` from infra/main.bicep)
-#   SHOPIFY_CLI_PARTNERS_TOKEN, SHOPIFY_API_KEY  (to deploy app config + theme extension)
+# Deploys with the web app's publish profile (the Azure account has Contributor
+# rights, which cannot set up OIDC role assignments). Repository secret:
+#   AZURE_WEBAPP_PUBLISH_PROFILE  (Azure portal > web app > Download publish profile)
+# Optional, for `shopify app deploy` (set repo variable DEPLOY_SHOPIFY=true):
+#   SHOPIFY_CLI_PARTNERS_TOKEN, SHOPIFY_API_KEY
 name: Deploy
 
 on:
@@ -10,8 +11,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  AZURE_WEBAPP_NAME: qiyafa-shopify-6on6cvr5tz4iu
+
 permissions:
-  id-token: write
   contents: read
 
 jobs:
@@ -41,18 +44,21 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: production
+    env:
+      HAS_PUBLISH_PROFILE: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE != '' }}
     steps:
+      - name: Skip notice
+        if: env.HAS_PUBLISH_PROFILE != 'true'
+        run: echo "::notice::AZURE_WEBAPP_PUBLISH_PROFILE secret not set; skipping Azure deploy."
       - uses: actions/download-artifact@v4
+        if: env.HAS_PUBLISH_PROFILE == 'true'
         with:
           name: app
-      - uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - uses: azure/webapps-deploy@v3
+        if: env.HAS_PUBLISH_PROFILE == 'true'
         with:
-          app-name: ${{ secrets.AZURE_WEBAPP_NAME }}
+          app-name: ${{ env.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
           package: app.zip
 
   deploy-shopify:
